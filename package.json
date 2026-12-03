@@ -1,0 +1,13 @@
+{
+  "name": "unity-openxr-linux",
+  "displayName": "OpenXR Linux provider",
+  "version": "0.1.0",
+  "unity": "6000.3",
+  "description": "Unity XR display and input provider that drives OpenXR with Vulkan on Linux x86_64 players (Monado). Unity's own OpenXR package has no Linux support.",
+  "keywords": [ "xr", "openxr", "linux", "monado", "vulkan", "xrsdk" ],
+  "dependencies": {
+    "com.unity.xr.management": "4.6.1"
+  },
+  "author": { "name": "Nils Duval" },
+  "license": "MIT"
+}

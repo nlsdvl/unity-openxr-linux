@@ -1,0 +1,11 @@
+{
+  "name": "UnityOpenXRLinux",
+  "version": "0.1.0",
+  "libraryName": "UnityOpenXRLinux",
+  "displays": [
+    { "id": "OpenXRLinux-Display" }
+  ],
+  "inputs": [
+    { "id": "OpenXRLinux-Input" }
+  ]
+}

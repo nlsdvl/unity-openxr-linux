@@ -1,0 +1,20 @@
+{
+    "name": "unity-openxr-linux.Editor",
+    "rootNamespace": "OpenXRLinux.Editor",
+    "references": [
+        "unity-openxr-linux",
+        "Unity.XR.Management",
+        "Unity.XR.Management.Editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
