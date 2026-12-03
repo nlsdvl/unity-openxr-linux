@@ -15,7 +15,7 @@
 
 namespace oxrl
 {
-// One color swapchain per eye (multi-pass rendering).
+// A color swapchain: one per eye in multi-pass, or one with 2 array layers (left, right) in single-pass instanced.
 struct EyeSwapchain
 {
     XrSwapchain handle = XR_NULL_HANDLE;
@@ -41,7 +41,8 @@ struct XrState
 
     // swapchains (created with the session)
     int64_t colorFormat = 0; // VkFormat
-    EyeSwapchain eyes[2];
+    bool singlePass = false; // multi-pass (default); OXRL_SINGLEPASS=1 for single-pass instanced (experimental, see display_provider.cpp)
+    EyeSwapchain eyes[2];   // single-pass: eyes[0] only
 
     // the current frame, filled by BeginFrame when the runtime asks to render
     bool frameRendering = false; // views located and both images acquired: EndFrame submits a projection layer
@@ -90,6 +91,7 @@ void EndFrame();
 struct FrameInfo
 {
     bool rendering = false;
+    bool singlePass = false;
     XrView views[2];
     XrPosef head;
     uint32_t width[2], height[2];
@@ -97,8 +99,10 @@ struct FrameInfo
     uint64_t frameCount = 0;
 };
 FrameInfo CurrentFrame();
-// Image count and VkImage of one eye's swapchain (empty when no session).
-std::vector<VkImage> EyeImages(int eye);
+// Rendering mode, read once from OXRL_SINGLEPASS (set before the session is created).
+bool SinglePass();
+// Image count and VkImage of a swapchain (0..1 in multi-pass, 0 only in single-pass; empty when none).
+std::vector<VkImage> EyeImages(int swapchain);
 bool ColorFormatIsBGRA();
 bool ColorFormatIsSRGB();
 

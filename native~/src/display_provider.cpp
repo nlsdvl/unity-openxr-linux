@@ -1,10 +1,15 @@
-// IUnityXRDisplay provider: the OpenXR session, and multi-pass stereo rendering straight into the runtime's swapchain images.
+// IUnityXRDisplay provider: the OpenXR session, and stereo rendering straight into the runtime's swapchain images, multi-pass
+// (one swapchain per eye; default) or single-pass instanced (one swapchain with 2 array layers; OXRL_SINGLEPASS=1).
+// Single-pass instanced is EXPERIMENTAL: with the built-in render pipeline on Linux Vulkan, Unity wraps the array images and the
+// Vulkan validation layer is clean, but most of the scene is not drawn (no camera clear, only an untextured shape) and the
+// headset shows black. Not yet understood (2026-12-03); a RenderDoc capture of a single-pass frame is the next step.
 // Each frame (graphics thread): PopulateNextFrameDesc waits for the runtime (xrWaitFrame), locates the views and acquires one
 // image per eye, then declares two render passes on the Unity textures that wrap those images; SubmitCurrentFrame releases the
 // images and submits a projection layer with the same poses and fields of view.
 // Head tracking goes through the input provider (center eye); the eye poses given here are relative to the head.
 
 #include <atomic>
+#include <cmath>
 #include <vector>
 
 #include "display_provider.h"
@@ -23,7 +28,7 @@ static IUnityInterfaces* s_interfaces = nullptr;
 static IUnityXRDisplayInterface* s_display = nullptr;
 static UnitySubsystemHandle s_handle = nullptr;
 
-// Unity textures wrapping the swapchain images, per eye and image index (0 = not created yet).
+// Unity textures wrapping the swapchain images, per swapchain and image index (single-pass: [0] only, 2-layer arrays).
 static std::vector<UnityXRRenderTextureId> s_textures[2];
 static std::atomic<UnityXRRenderTextureId> s_mirrorTexture{0}; // left eye texture of the last rendered frame
 
@@ -31,7 +36,8 @@ static constexpr float kCullingSeparation = 0.064f; // eye distance used for the
 
 static bool CreateTextures()
 {
-    for (int eye = 0; eye < 2; eye++)
+    const int count = SinglePass() ? 1 : 2;
+    for (int eye = 0; eye < count; eye++)
     {
         std::vector<VkImage> images = EyeImages(eye);
         if (images.empty()) return false;
@@ -47,7 +53,7 @@ static bool CreateTextures()
             d.depth.nativePtr = reinterpret_cast<void*>(kUnityXRRenderTextureIdDontCare); // Unity allocates the depth buffer
             d.width = f.width[eye];
             d.height = f.height[eye];
-            d.textureArrayLength = 0;
+            d.textureArrayLength = f.singlePass ? 2 : 0; // single-pass: slice 0 left, 1 right
             d.flags = kUnityXRRenderTextureFlagsLockedWidthHeight;
             if (ColorFormatIsSRGB()) d.flags |= kUnityXRRenderTextureFlagsSRGB;
             UnityXRRenderTextureId id = 0;
@@ -60,7 +66,7 @@ static bool CreateTextures()
             }
             s_textures[eye][i] = id;
         }
-        Log("Unity textures for eye %d: %zu (%ux%u)", eye, images.size(), f.width[eye], f.height[eye]);
+        Log("Unity textures for swapchain %d: %zu (%ux%u%s)", eye, images.size(), f.width[eye], f.height[eye], f.singlePass ? ", 2 layers" : "");
     }
     return true;
 }
@@ -80,7 +86,7 @@ static void DestroyTextures()
 
 static UnitySubsystemErrorCode UNITY_INTERFACE_API GfxStart(UnitySubsystemHandle handle, void* userData, UnityXRRenderingCapabilities* caps)
 {
-    caps->noSinglePassRenderingSupport = true; // multi-pass first (step 2)
+    caps->noSinglePassRenderingSupport = !SinglePass();
     caps->invalidateRenderStateAfterEachCallback = false;
     caps->skipPresentToMainScreen = false;
     Log("display graphics thread Start");
@@ -104,37 +110,94 @@ static UnitySubsystemErrorCode UNITY_INTERFACE_API GfxPopulateNextFrameDesc(Unit
 
     // eye poses relative to the head: Unity places the camera with the head pose from the input provider
     XrPosef headInv = PoseInverse(f.head);
+    UnityXRPose eyePose[2];
+    UnityXRProjection eyeProj[2];
     for (int eye = 0; eye < 2; eye++)
     {
-        auto& pass = next->renderPasses[eye];
-        pass.textureId = s_textures[eye][f.imageIndex[eye]];
-        pass.renderParamsCount = 1;
-        auto& rp = pass.renderParams[0];
-        rp.deviceAnchorToEyePose = ToUnity(PoseMul(headInv, f.views[eye].pose));
-        rp.projection = ToUnityProjection(f.views[eye].fov);
-        rp.textureArraySlice = 0;
-        rp.viewportRect = {0.0f, 0.0f, 1.0f, 1.0f};
-        pass.cullingPassIndex = eye;
-        auto& cp = next->cullingPasses[eye];
-        cp.deviceAnchorToCullingPose = rp.deviceAnchorToEyePose;
-        cp.projection = rp.projection;
-        cp.separation = kCullingSeparation;
+        eyePose[eye] = ToUnity(PoseMul(headInv, f.views[eye].pose));
+        eyeProj[eye] = ToUnityProjection(f.views[eye].fov);
     }
-    next->renderPassesCount = 2;
-    s_mirrorTexture = next->renderPasses[0].textureId;
+
+    if (f.singlePass)
+    {
+        // one pass on the 2-layer texture, one render param per eye (instanced), one culling pass covering both eyes
+        auto& pass = next->renderPasses[0];
+        pass.textureId = s_textures[0][f.imageIndex[0]];
+        pass.renderParamsCount = 2;
+        for (int eye = 0; eye < 2; eye++)
+        {
+            auto& rp = pass.renderParams[eye];
+            rp.deviceAnchorToEyePose = eyePose[eye];
+            rp.projection = eyeProj[eye];
+            rp.textureArraySlice = eye;
+            rp.viewportRect = {0.0f, 0.0f, 1.0f, 1.0f};
+        }
+        pass.cullingPassIndex = 0;
+        auto& cp = next->cullingPasses[0];
+        cp.deviceAnchorToCullingPose = eyePose[0];
+        cp.deviceAnchorToCullingPose.position = {(eyePose[0].position.x + eyePose[1].position.x) * 0.5f,
+                                                 (eyePose[0].position.y + eyePose[1].position.y) * 0.5f,
+                                                 (eyePose[0].position.z + eyePose[1].position.z) * 0.5f};
+        cp.projection = eyeProj[0];
+        const auto& l = eyeProj[0].data.halfAngles;
+        const auto& r = eyeProj[1].data.halfAngles;
+        cp.projection.data.halfAngles = {l.left < r.left ? l.left : r.left, l.right > r.right ? l.right : r.right,
+                                         l.top > r.top ? l.top : r.top, l.bottom < r.bottom ? l.bottom : r.bottom};
+        float dx = eyePose[1].position.x - eyePose[0].position.x, dy = eyePose[1].position.y - eyePose[0].position.y,
+              dz = eyePose[1].position.z - eyePose[0].position.z;
+        float sep = std::sqrt(dx * dx + dy * dy + dz * dz);
+        cp.separation = sep > 0.0f ? sep : kCullingSeparation;
+        next->renderPassesCount = 1;
+    }
+    else
+    {
+        for (int eye = 0; eye < 2; eye++)
+        {
+            auto& pass = next->renderPasses[eye];
+            pass.textureId = s_textures[eye][f.imageIndex[eye]];
+            pass.renderParamsCount = 1;
+            auto& rp = pass.renderParams[0];
+            rp.deviceAnchorToEyePose = eyePose[eye];
+            rp.projection = eyeProj[eye];
+            rp.textureArraySlice = 0;
+            rp.viewportRect = {0.0f, 0.0f, 1.0f, 1.0f};
+            pass.cullingPassIndex = eye;
+            auto& cp = next->cullingPasses[eye];
+            cp.deviceAnchorToCullingPose = rp.deviceAnchorToEyePose;
+            cp.projection = rp.projection;
+            cp.separation = kCullingSeparation;
+        }
+        next->renderPassesCount = 2;
+    }
+    s_mirrorTexture = next->renderPasses[0].textureId; // slice 0 (left eye) in both modes
+
+    // diagnostics: does Unity render into the swapchain image, or into a texture of its own?
+    static int s_checked = 0;
+    if (s_checked < 6 && f.frameCount > 30)
+    {
+        s_checked++;
+        UnityXRRenderTextureId id = next->renderPasses[0].textureId;
+        VkImage expected = EyeImages(0)[f.imageIndex[0]];
+        UnityXRRenderTextureDesc q{};
+        UnitySubsystemErrorCode err = s_display->QueryTextureDesc(s_handle, id, &q);
+        Log("texture %u: QueryTextureDesc %d, swapchain VkImage %p, Unity color %p (%s), %ux%u, array %u", id, (int)err, (void*)expected,
+            q.color.nativePtr, q.color.nativePtr == (void*)expected ? "wrapped" : "NOT the swapchain image", q.width, q.height,
+            q.textureArrayLength);
+    }
 
     static int s_logged = 0;
     if (s_logged < 1)
     {
         s_logged++;
         const auto& l = next->renderPasses[0].renderParams[0];
-        const auto& r = next->renderPasses[1].renderParams[0];
+        const auto& r = f.singlePass ? next->renderPasses[0].renderParams[1] : next->renderPasses[1].renderParams[0];
         Log("render passes: left eye at (%.4f, %.4f, %.4f) from the head, right eye at (%.4f, %.4f, %.4f); left half angles "
             "L%.3f R%.3f T%.3f B%.3f; textures %u/%u",
             l.deviceAnchorToEyePose.position.x, l.deviceAnchorToEyePose.position.y, l.deviceAnchorToEyePose.position.z,
             r.deviceAnchorToEyePose.position.x, r.deviceAnchorToEyePose.position.y, r.deviceAnchorToEyePose.position.z,
             l.projection.data.halfAngles.left, l.projection.data.halfAngles.right, l.projection.data.halfAngles.top,
-            l.projection.data.halfAngles.bottom, next->renderPasses[0].textureId, next->renderPasses[1].textureId);
+            l.projection.data.halfAngles.bottom, next->renderPasses[0].textureId,
+            f.singlePass ? next->renderPasses[0].textureId : next->renderPasses[1].textureId);
     }
     return kUnitySubsystemErrorCodeSuccess;
 }

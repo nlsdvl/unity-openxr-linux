@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -202,7 +203,15 @@ static bool CreateSwapchains()
         LogError("primary stereo has %u views", count);
         return false;
     }
-    for (int i = 0; i < 2; i++)
+    x.singlePass = SinglePass();
+    if (x.singlePass && (vc[0].recommendedImageRectWidth != vc[1].recommendedImageRectWidth ||
+                         vc[0].recommendedImageRectHeight != vc[1].recommendedImageRectHeight))
+    {
+        LogWarning("the eyes have different sizes: multi-pass");
+        x.singlePass = false;
+    }
+    const int swapchainCount = x.singlePass ? 1 : 2;
+    for (int i = 0; i < swapchainCount; i++)
     {
         EyeSwapchain& e = x.eyes[i];
         XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -213,7 +222,7 @@ static bool CreateSwapchains()
         ci.width = vc[i].recommendedImageRectWidth;
         ci.height = vc[i].recommendedImageRectHeight;
         ci.faceCount = 1;
-        ci.arraySize = 1;
+        ci.arraySize = x.singlePass ? 2 : 1;
         ci.mipCount = 1;
         XR_CHECK(xrCreateSwapchain(x.session, &ci, &e.handle));
         e.width = ci.width;
@@ -224,7 +233,8 @@ static bool CreateSwapchains()
         XR_CHECK(xrEnumerateSwapchainImages(e.handle, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(e.images.data())));
         e.acquired = false;
     }
-    Log("swapchains: %ux%u per eye (max %ux%u), VkFormat %lld, %zu images", x.eyes[0].width, x.eyes[0].height,
+    Log("%s: %d swapchain(s), %ux%u per eye (max %ux%u), VkFormat %lld, %zu images", x.singlePass ? "single-pass instanced" : "multi-pass",
+        swapchainCount, x.eyes[0].width, x.eyes[0].height,
         vc[0].maxImageRectWidth, vc[0].maxImageRectHeight, (long long)x.colorFormat, x.eyes[0].images.size());
     return true;
 }
@@ -387,9 +397,10 @@ static bool LocateViews()
 static bool AcquireImages()
 {
     XrState& x = Xr();
+    if (x.eyes[0].handle == XR_NULL_HANDLE) return false;
     for (auto& e : x.eyes)
     {
-        if (e.handle == XR_NULL_HANDLE) return false;
+        if (e.handle == XR_NULL_HANDLE) continue; // single-pass: one swapchain
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
         XrResult r = xrAcquireSwapchainImage(e.handle, &ai, &e.index);
         if (XR_FAILED(r))
@@ -512,9 +523,10 @@ void EndFrame()
         {
             pv[i].pose = x.views[i].pose;
             pv[i].fov = x.views[i].fov;
-            pv[i].subImage.swapchain = x.eyes[i].handle;
-            pv[i].subImage.imageRect = {{0, 0}, {(int32_t)x.eyes[i].width, (int32_t)x.eyes[i].height}};
-            pv[i].subImage.imageArrayIndex = 0;
+            const EyeSwapchain& e = x.eyes[x.singlePass ? 0 : i];
+            pv[i].subImage.swapchain = e.handle;
+            pv[i].subImage.imageRect = {{0, 0}, {(int32_t)e.width, (int32_t)e.height}};
+            pv[i].subImage.imageArrayIndex = x.singlePass ? i : 0;
         }
         layer.space = x.appSpace;
         layer.viewCount = 2;
@@ -536,14 +548,25 @@ FrameInfo CurrentFrame()
     f.rendering = x.frameRendering;
     f.head = x.head;
     f.frameCount = x.frameCount;
+    f.singlePass = x.singlePass;
     for (int i = 0; i < 2; i++)
     {
+        const EyeSwapchain& e = x.eyes[x.singlePass ? 0 : i];
         f.views[i] = x.views[i];
-        f.width[i] = x.eyes[i].width;
-        f.height[i] = x.eyes[i].height;
-        f.imageIndex[i] = x.eyes[i].index;
+        f.width[i] = e.width;
+        f.height[i] = e.height;
+        f.imageIndex[i] = e.index;
     }
     return f;
+}
+
+bool SinglePass()
+{
+    static const bool s_single = [] {
+        const char* v = getenv("OXRL_SINGLEPASS");
+        return v && *v && strcmp(v, "0") != 0;
+    }();
+    return s_single;
 }
 
 std::vector<VkImage> EyeImages(int eye)
