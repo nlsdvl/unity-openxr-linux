@@ -35,7 +35,7 @@ struct XrState
     XrReferenceSpaceType appSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
     bool running = false;       // between xrBeginSession and xrEndSession
-    bool exitRequested = false; // XR_SESSION_STATE_EXITING or LOSS_PENDING: the player should quit (step 4)
+    bool exitRequested = false; // EXITING, LOSS_PENDING, instance loss or a lost session: the player quits (OpenXRLinux_ExitRequested)
     bool frameBegun = false;    // xrBeginFrame called, xrEndFrame not yet
     XrFrameState frameState{XR_TYPE_FRAME_STATE};
 
@@ -110,4 +110,6 @@ bool ColorFormatIsSRGB();
 bool LatestHead(XrPosef& head, XrView views[2]);
 
 bool IsFocused();
+// Marks the session as unusable after a call returned `r` (session or instance lost): no more frames, the player quits.
+void CheckLost(XrResult r, const char* call);
 } // namespace oxrl

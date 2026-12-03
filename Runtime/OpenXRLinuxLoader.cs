@@ -41,6 +41,7 @@ namespace OpenXRLinux
             StartSubsystem<XRDisplaySubsystem>();
             StartSubsystem<XRInputSubsystem>();
             Debug.Log("OXRL loader Start");
+            if (Application.isPlaying) OpenXRLinuxExitWatcher.Ensure();
             return true;
         }
 

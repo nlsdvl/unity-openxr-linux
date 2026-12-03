@@ -323,6 +323,7 @@ static void OnStateChanged(XrSessionState state)
         break;
     case XR_SESSION_STATE_EXITING:
     case XR_SESSION_STATE_LOSS_PENDING:
+        if (!x.exitRequested) Log("the runtime ends the session (%s): the player quits", StateStr(state));
         x.exitRequested = true; // step 5: recreate the session on LOSS_PENDING instead
         break;
     default:
@@ -461,6 +462,7 @@ bool BeginFrame()
     if (XR_FAILED(r))
     {
         LogError("xrWaitFrame failed: %s", ResultStr(r));
+        CheckLost(r, "xrWaitFrame");
         return false;
     }
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
@@ -468,6 +470,7 @@ bool BeginFrame()
     if (XR_FAILED(r))
     {
         LogError("xrBeginFrame failed: %s", ResultStr(r));
+        CheckLost(r, "xrBeginFrame");
         return false;
     }
     x.frameBegun = true;
@@ -541,7 +544,22 @@ void EndFrame()
         ei.layers = layers;
     }
     XrResult r = xrEndFrame(x.session, &ei);
-    if (XR_FAILED(r)) LogError("xrEndFrame failed: %s", ResultStr(r));
+    if (XR_FAILED(r))
+    {
+        LogError("xrEndFrame failed: %s", ResultStr(r));
+        CheckLost(r, "xrEndFrame");
+    }
+    x.frameBegun = false;
+    x.frameRendering = false;
+}
+
+void CheckLost(XrResult r, const char* call)
+{
+    if (r != XR_ERROR_SESSION_LOST && r != XR_ERROR_INSTANCE_LOST && r != XR_ERROR_RUNTIME_FAILURE) return;
+    XrState& x = Xr();
+    if (!x.exitRequested) LogError("%s: %s, the runtime is gone: the player quits", call, ResultStr(r));
+    x.exitRequested = true;
+    x.running = false; // no more frame calls
     x.frameBegun = false;
     x.frameRendering = false;
 }

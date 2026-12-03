@@ -132,6 +132,12 @@ extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnit
     oxrl::RegisterInputLifecycle(interfaces, kPluginName, kInputId);
 }
 
+// Polled from C# (OpenXRLinuxExitWatcher): true once the runtime has ended the session or is gone.
+extern "C" bool UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API OpenXRLinux_ExitRequested()
+{
+    return oxrl::Xr().exitRequested;
+}
+
 extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
 {
     oxrl::Log("UnityPluginUnload");
