@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 
+#include "actions.h"
 #include "log.h"
 
 namespace oxrl
@@ -133,6 +134,7 @@ bool CreateInstance()
     Log("Vulkan API supported by the runtime: %u.%u to %u.%u", XR_VERSION_MAJOR(req.minApiVersionSupported),
         XR_VERSION_MINOR(req.minApiVersionSupported), XR_VERSION_MAJOR(req.maxApiVersionSupported),
         XR_VERSION_MINOR(req.maxApiVersionSupported));
+    if (!CreateActions()) LogWarning("no controller actions: the controllers will not be available");
     return true;
 }
 
@@ -270,7 +272,9 @@ bool CreateSession(VkInstance vkInstance, VkPhysicalDevice physicalDevice, VkDev
     XR_CHECK(xrCreateSession(x.instance, &ci, &x.session));
     Log("session created (queue family %u, queue %u)", queueFamilyIndex, queueIndex);
     x.state = XR_SESSION_STATE_UNKNOWN;
-    return CreateAppSpace() && CreateSwapchains();
+    if (!CreateAppSpace() || !CreateSwapchains()) return false;
+    if (!AttachActions()) LogWarning("controller actions not attached: the controllers will not be available");
+    return true;
 }
 
 void DestroySession()
@@ -280,6 +284,7 @@ void DestroySession()
     if (x.session == XR_NULL_HANDLE) return;
     if (x.running) xrEndSession(x.session);
     DestroySwapchains();
+    DestroyActionSpaces();
     if (x.viewSpace != XR_NULL_HANDLE) xrDestroySpace(x.viewSpace);
     if (x.appSpace != XR_NULL_HANDLE) xrDestroySpace(x.appSpace);
     xrDestroySession(x.session);
@@ -346,7 +351,7 @@ void PollEvents()
             x.exitRequested = true;
             break;
         case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
-            Log("interaction profile changed");
+            OnInteractionProfileChanged();
             break;
         case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
             Log("reference space change pending");
@@ -475,6 +480,7 @@ bool BeginFrame()
             x.frameState.shouldRender);
     }
     x.frameRendering = x.frameState.shouldRender && LocateViews() && AcquireImages();
+    SyncActions(x.frameState.predictedDisplayTime);
 
     // every 5 s: frames begun and rendered, against the runtime's display period
     static XrTime s_statsStart = 0;

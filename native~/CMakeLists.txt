@@ -24,6 +24,7 @@ add_library(UnityOpenXRLinux SHARED
     src/vulkan_hook.cpp
     src/display_provider.cpp
     src/input_provider.cpp
+    src/actions.cpp
 )
 target_include_directories(UnityOpenXRLinux PRIVATE
     src
