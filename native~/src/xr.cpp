@@ -160,7 +160,83 @@ static bool CreateAppSpace()
     ci.poseInReferenceSpace.orientation.w = 1.0f;
     XR_CHECK(xrCreateReferenceSpace(x.session, &ci, &x.appSpace));
     Log("app space: %s", x.appSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE ? "STAGE" : "LOCAL");
+
+    ci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    XR_CHECK(xrCreateReferenceSpace(x.session, &ci, &x.viewSpace));
     return true;
+}
+
+// VkFormat values, so that this file does not depend on the Vulkan header version
+enum : int64_t
+{
+    kR8G8B8A8_UNORM = 37,
+    kR8G8B8A8_SRGB = 43,
+    kB8G8R8A8_UNORM = 44,
+    kB8G8R8A8_SRGB = 50,
+};
+
+static bool CreateSwapchains()
+{
+    XrState& x = Xr();
+    uint32_t count = 0;
+    XR_CHECK(xrEnumerateSwapchainFormats(x.session, 0, &count, nullptr));
+    std::vector<int64_t> formats(count);
+    XR_CHECK(xrEnumerateSwapchainFormats(x.session, count, &count, formats.data()));
+    x.colorFormat = 0;
+    for (int64_t want : {kR8G8B8A8_SRGB, kB8G8R8A8_SRGB, kR8G8B8A8_UNORM, kB8G8R8A8_UNORM})
+    {
+        for (int64_t f : formats)
+            if (f == want) x.colorFormat = f;
+        if (x.colorFormat) break;
+    }
+    if (!x.colorFormat)
+    {
+        LogError("the runtime offers none of the RGBA8 / BGRA8 swapchain formats (%u formats)", count);
+        return false;
+    }
+
+    XrViewConfigurationView vc[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    XR_CHECK(xrEnumerateViewConfigurationViews(x.instance, x.systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, vc));
+    if (count != 2)
+    {
+        LogError("primary stereo has %u views", count);
+        return false;
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        EyeSwapchain& e = x.eyes[i];
+        XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT |
+                        XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT; // Unity clears the eye textures with vkCmdClearColorImage
+        ci.format = x.colorFormat;
+        ci.sampleCount = 1;
+        ci.width = vc[i].recommendedImageRectWidth;
+        ci.height = vc[i].recommendedImageRectHeight;
+        ci.faceCount = 1;
+        ci.arraySize = 1;
+        ci.mipCount = 1;
+        XR_CHECK(xrCreateSwapchain(x.session, &ci, &e.handle));
+        e.width = ci.width;
+        e.height = ci.height;
+        uint32_t n = 0;
+        XR_CHECK(xrEnumerateSwapchainImages(e.handle, 0, &n, nullptr));
+        e.images.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
+        XR_CHECK(xrEnumerateSwapchainImages(e.handle, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(e.images.data())));
+        e.acquired = false;
+    }
+    Log("swapchains: %ux%u per eye (max %ux%u), VkFormat %lld, %zu images", x.eyes[0].width, x.eyes[0].height,
+        vc[0].maxImageRectWidth, vc[0].maxImageRectHeight, (long long)x.colorFormat, x.eyes[0].images.size());
+    return true;
+}
+
+static void DestroySwapchains()
+{
+    XrState& x = Xr();
+    for (auto& e : x.eyes)
+    {
+        if (e.handle != XR_NULL_HANDLE) xrDestroySwapchain(e.handle);
+        e = EyeSwapchain{};
+    }
 }
 
 bool CreateSession(VkInstance vkInstance, VkPhysicalDevice physicalDevice, VkDevice device, uint32_t queueFamilyIndex, uint32_t queueIndex)
@@ -184,7 +260,7 @@ bool CreateSession(VkInstance vkInstance, VkPhysicalDevice physicalDevice, VkDev
     XR_CHECK(xrCreateSession(x.instance, &ci, &x.session));
     Log("session created (queue family %u, queue %u)", queueFamilyIndex, queueIndex);
     x.state = XR_SESSION_STATE_UNKNOWN;
-    return CreateAppSpace();
+    return CreateAppSpace() && CreateSwapchains();
 }
 
 void DestroySession()
@@ -193,9 +269,14 @@ void DestroySession()
     std::lock_guard<std::mutex> lock(x.mutex);
     if (x.session == XR_NULL_HANDLE) return;
     if (x.running) xrEndSession(x.session);
+    DestroySwapchains();
+    if (x.viewSpace != XR_NULL_HANDLE) xrDestroySpace(x.viewSpace);
     if (x.appSpace != XR_NULL_HANDLE) xrDestroySpace(x.appSpace);
     xrDestroySession(x.session);
+    x.viewSpace = XR_NULL_HANDLE;
     x.appSpace = XR_NULL_HANDLE;
+    x.frameRendering = false;
+    x.headValid = false;
     x.session = XR_NULL_HANDLE;
     x.running = false;
     x.frameBegun = false;
@@ -221,6 +302,7 @@ static void OnStateChanged(XrSessionState state)
     }
     case XR_SESSION_STATE_STOPPING:
         x.frameBegun = false;
+        x.frameRendering = false;
         xrEndSession(x.session);
         x.running = false;
         break;
@@ -269,6 +351,78 @@ void PollEvents()
     }
 }
 
+// --- frame helpers (called with the mutex held) -----------------------------------------------------------------------------
+
+static bool LocateViews()
+{
+    XrState& x = Xr();
+    XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
+    li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    li.displayTime = x.frameState.predictedDisplayTime;
+    li.space = x.appSpace;
+    XrViewState vs{XR_TYPE_VIEW_STATE};
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t count = 0;
+    XrResult r = xrLocateViews(x.session, &li, &vs, 2, &count, views);
+    if (XR_FAILED(r) || count != 2)
+    {
+        LogError("xrLocateViews failed: %s", ResultStr(r));
+        return false;
+    }
+    const XrViewStateFlags needed = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+    if ((vs.viewStateFlags & needed) != needed) return false; // no valid pose: do not render this frame
+
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    r = xrLocateSpace(x.viewSpace, x.appSpace, x.frameState.predictedDisplayTime, &loc);
+    const XrSpaceLocationFlags locNeeded = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if (XR_FAILED(r) || (loc.locationFlags & locNeeded) != locNeeded) return false;
+
+    x.views[0] = views[0];
+    x.views[1] = views[1];
+    x.head = loc.pose;
+    x.headValid = true;
+    return true;
+}
+
+static bool AcquireImages()
+{
+    XrState& x = Xr();
+    for (auto& e : x.eyes)
+    {
+        if (e.handle == XR_NULL_HANDLE) return false;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        XrResult r = xrAcquireSwapchainImage(e.handle, &ai, &e.index);
+        if (XR_FAILED(r))
+        {
+            LogError("xrAcquireSwapchainImage failed: %s", ResultStr(r));
+            return false;
+        }
+        e.acquired = true;
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wi.timeout = XR_INFINITE_DURATION;
+        r = xrWaitSwapchainImage(e.handle, &wi);
+        if (XR_FAILED(r))
+        {
+            LogError("xrWaitSwapchainImage failed: %s", ResultStr(r));
+            return false;
+        }
+    }
+    return true;
+}
+
+static void ReleaseImages()
+{
+    XrState& x = Xr();
+    for (auto& e : x.eyes)
+    {
+        if (!e.acquired) continue;
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        XrResult r = xrReleaseSwapchainImage(e.handle, &ri);
+        if (XR_FAILED(r)) LogError("xrReleaseSwapchainImage failed: %s", ResultStr(r));
+        e.acquired = false;
+    }
+}
+
 bool BeginFrame()
 {
     XrState& x = Xr();
@@ -276,12 +430,14 @@ bool BeginFrame()
     if (!x.running) return false;
     if (x.frameBegun)
     {
-        // Unity did not submit the previous frame (no render pass): end it before the next xrWaitFrame
+        // Unity did not submit the previous frame: end it (no layer) before the next xrWaitFrame
+        ReleaseImages();
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
         ei.displayTime = x.frameState.predictedDisplayTime;
         ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         xrEndFrame(x.session, &ei);
         x.frameBegun = false;
+        x.frameRendering = false;
     }
     x.frameState = {XR_TYPE_FRAME_STATE};
     XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
@@ -299,12 +455,40 @@ bool BeginFrame()
         return false;
     }
     x.frameBegun = true;
+    x.frameCount++;
     static bool s_logged = false;
     if (!s_logged)
     {
         s_logged = true;
         Log("first frame: predicted display period %.2f ms, shouldRender %d", x.frameState.predictedDisplayPeriod / 1e6,
             x.frameState.shouldRender);
+    }
+    x.frameRendering = x.frameState.shouldRender && LocateViews() && AcquireImages();
+
+    // every 5 s: frames begun and rendered, against the runtime's display period
+    static XrTime s_statsStart = 0;
+    static uint32_t s_begun = 0, s_rendered = 0;
+    s_begun++;
+    if (x.frameRendering) s_rendered++;
+    XrTime now = x.frameState.predictedDisplayTime;
+    if (!s_statsStart) s_statsStart = now;
+    if (now - s_statsStart >= 5000000000LL)
+    {
+        double secs = (now - s_statsStart) / 1e9;
+        Log("frames: %.1f/s begun, %.1f/s rendered (runtime period %.2f ms = %.1f Hz)", s_begun / secs, s_rendered / secs,
+            x.frameState.predictedDisplayPeriod / 1e6, 1e9 / (double)x.frameState.predictedDisplayPeriod);
+        s_statsStart = now;
+        s_begun = s_rendered = 0;
+    }
+    static bool s_loggedRender = false;
+    if (x.frameRendering && !s_loggedRender)
+    {
+        s_loggedRender = true;
+        const XrFovf& f = x.views[0].fov;
+        Log("first rendered frame %llu: left eye at (%.3f, %.3f, %.3f), fov L%.1f R%.1f U%.1f D%.1f deg, head at (%.3f, %.3f, %.3f)",
+            (unsigned long long)x.frameCount, x.views[0].pose.position.x, x.views[0].pose.position.y, x.views[0].pose.position.z,
+            f.angleLeft * 57.2958f, f.angleRight * 57.2958f, f.angleUp * 57.2958f, f.angleDown * 57.2958f, x.head.position.x,
+            x.head.position.y, x.head.position.z);
     }
     return true;
 }
@@ -314,13 +498,84 @@ void EndFrame()
     XrState& x = Xr();
     std::lock_guard<std::mutex> lock(x.mutex);
     if (!x.frameBegun) return;
+    ReleaseImages();
+    XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+    XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    const XrCompositionLayerBaseHeader* layers[1] = {reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer)};
     XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
     ei.displayTime = x.frameState.predictedDisplayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    ei.layerCount = 0; // step 2: the projection layer
+    if (x.frameRendering)
+    {
+        // the same poses and fields of view as the render passes (PopulateNextFrameDesc)
+        for (int i = 0; i < 2; i++)
+        {
+            pv[i].pose = x.views[i].pose;
+            pv[i].fov = x.views[i].fov;
+            pv[i].subImage.swapchain = x.eyes[i].handle;
+            pv[i].subImage.imageRect = {{0, 0}, {(int32_t)x.eyes[i].width, (int32_t)x.eyes[i].height}};
+            pv[i].subImage.imageArrayIndex = 0;
+        }
+        layer.space = x.appSpace;
+        layer.viewCount = 2;
+        layer.views = pv;
+        ei.layerCount = 1;
+        ei.layers = layers;
+    }
     XrResult r = xrEndFrame(x.session, &ei);
     if (XR_FAILED(r)) LogError("xrEndFrame failed: %s", ResultStr(r));
     x.frameBegun = false;
+    x.frameRendering = false;
+}
+
+FrameInfo CurrentFrame()
+{
+    XrState& x = Xr();
+    std::lock_guard<std::mutex> lock(x.mutex);
+    FrameInfo f;
+    f.rendering = x.frameRendering;
+    f.head = x.head;
+    f.frameCount = x.frameCount;
+    for (int i = 0; i < 2; i++)
+    {
+        f.views[i] = x.views[i];
+        f.width[i] = x.eyes[i].width;
+        f.height[i] = x.eyes[i].height;
+        f.imageIndex[i] = x.eyes[i].index;
+    }
+    return f;
+}
+
+std::vector<VkImage> EyeImages(int eye)
+{
+    XrState& x = Xr();
+    std::lock_guard<std::mutex> lock(x.mutex);
+    std::vector<VkImage> v;
+    for (const auto& img : x.eyes[eye].images) v.push_back(img.image);
+    return v;
+}
+
+bool ColorFormatIsBGRA()
+{
+    int64_t f = Xr().colorFormat;
+    return f == kB8G8R8A8_SRGB || f == kB8G8R8A8_UNORM;
+}
+
+bool ColorFormatIsSRGB()
+{
+    int64_t f = Xr().colorFormat;
+    return f == kR8G8B8A8_SRGB || f == kB8G8R8A8_SRGB;
+}
+
+bool LatestHead(XrPosef& head, XrView views[2])
+{
+    XrState& x = Xr();
+    std::lock_guard<std::mutex> lock(x.mutex);
+    if (!x.headValid) return false;
+    head = x.head;
+    views[0] = x.views[0];
+    views[1] = x.views[1];
+    return true;
 }
 
 bool IsFocused()

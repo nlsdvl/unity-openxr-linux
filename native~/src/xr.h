@@ -2,7 +2,9 @@
 // OpenXR state of the provider: instance and system (created in XRSDKPreInit, before Unity's Vulkan device), session,
 // reference space, event loop and frame loop. One instance per process.
 
+#include <cstdint>
 #include <mutex>
+#include <vector>
 
 #include <vulkan/vulkan.h>
 #ifndef XR_USE_GRAPHICS_API_VULKAN
@@ -13,18 +15,40 @@
 
 namespace oxrl
 {
+// One color swapchain per eye (multi-pass rendering).
+struct EyeSwapchain
+{
+    XrSwapchain handle = XR_NULL_HANDLE;
+    uint32_t width = 0, height = 0;
+    std::vector<XrSwapchainImageVulkan2KHR> images;
+    uint32_t index = 0;    // image acquired for the current frame
+    bool acquired = false; // between xrAcquireSwapchainImage and xrReleaseSwapchainImage
+};
+
 struct XrState
 {
     XrInstance instance = XR_NULL_HANDLE;
     XrSystemId systemId = XR_NULL_SYSTEM_ID;
     XrSession session = XR_NULL_HANDLE;
     XrSpace appSpace = XR_NULL_HANDLE;
+    XrSpace viewSpace = XR_NULL_HANDLE; // the head: VIEW reference space
     XrReferenceSpaceType appSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
     bool running = false;       // between xrBeginSession and xrEndSession
     bool exitRequested = false; // XR_SESSION_STATE_EXITING or LOSS_PENDING: the player should quit (step 4)
     bool frameBegun = false;    // xrBeginFrame called, xrEndFrame not yet
     XrFrameState frameState{XR_TYPE_FRAME_STATE};
+
+    // swapchains (created with the session)
+    int64_t colorFormat = 0; // VkFormat
+    EyeSwapchain eyes[2];
+
+    // the current frame, filled by BeginFrame when the runtime asks to render
+    bool frameRendering = false; // views located and both images acquired: EndFrame submits a projection layer
+    XrView views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; // eyes in the app space
+    XrPosef head{{0, 0, 0, 1}, {0, 0, 0}};             // VIEW space in the app space
+    bool headValid = false;
+    uint64_t frameCount = 0;
 
     bool hasDebugUtils = false;
     bool hasDepthLayer = false;
@@ -56,8 +80,30 @@ void DestroySession();
 
 // Graphics thread, once per frame.
 void PollEvents();
-bool BeginFrame(); // xrWaitFrame + xrBeginFrame when the session runs; false otherwise
-void EndFrame();   // xrEndFrame with no layer (step 1); does nothing when no frame was begun
+// xrWaitFrame + xrBeginFrame when the session runs, then when the runtime asks to render: xrLocateViews, the head pose and both
+// swapchain images acquired (XrState::frameRendering). False when no frame was begun.
+bool BeginFrame();
+// xrReleaseSwapchainImage and xrEndFrame with the projection layer (no layer when the frame was not rendered).
+void EndFrame();
+
+// A copy of the current frame, for the display provider (graphics thread).
+struct FrameInfo
+{
+    bool rendering = false;
+    XrView views[2];
+    XrPosef head;
+    uint32_t width[2], height[2];
+    uint32_t imageIndex[2];
+    uint64_t frameCount = 0;
+};
+FrameInfo CurrentFrame();
+// Image count and VkImage of one eye's swapchain (empty when no session).
+std::vector<VkImage> EyeImages(int eye);
+bool ColorFormatIsBGRA();
+bool ColorFormatIsSRGB();
+
+// The latest head pose in the app space (input provider, main thread).
+bool LatestHead(XrPosef& head, XrView views[2]);
 
 bool IsFocused();
 } // namespace oxrl

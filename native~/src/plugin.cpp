@@ -22,6 +22,7 @@
 #include "UnitySubsystemTypes.h"
 
 #include "display_provider.h"
+#include "input_provider.h"
 #include "log.h"
 #include "vulkan_hook.h"
 #include "xr.h"
@@ -87,21 +88,6 @@ bool UNITY_INTERFACE_API GetVulkanDeviceExtensions(void* userData, uint32_t capa
     return false;
 }
 
-// --- Input lifecycle provider (step 3: devices and actions) ----------------------------------------------------------------
-
-UnitySubsystemErrorCode UNITY_INTERFACE_API InputInitialize(UnitySubsystemHandle handle, void* data)
-{
-    oxrl::Log("input Initialize");
-    return kUnitySubsystemErrorCodeSuccess;
-}
-UnitySubsystemErrorCode UNITY_INTERFACE_API InputStart(UnitySubsystemHandle handle, void* data)
-{
-    oxrl::Log("input Start");
-    return kUnitySubsystemErrorCodeSuccess;
-}
-void UNITY_INTERFACE_API InputStop(UnitySubsystemHandle handle, void* data) { oxrl::Log("input Stop"); }
-void UNITY_INTERFACE_API InputShutdown(UnitySubsystemHandle handle, void* data) { oxrl::Log("input Shutdown"); }
-
 } // namespace
 
 extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API XRSDKPreInit(IUnityInterfaces* interfaces)
@@ -143,21 +129,7 @@ extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnit
 
     oxrl::RegisterDisplayLifecycle(interfaces, kPluginName, kDisplayId);
 
-    if (auto* input = interfaces->Get<IUnityXRInputInterface>())
-    {
-        static UnityLifecycleProvider lifecycle{};
-        lifecycle.userData = nullptr;
-        lifecycle.Initialize = InputInitialize;
-        lifecycle.Start = InputStart;
-        lifecycle.Stop = InputStop;
-        lifecycle.Shutdown = InputShutdown;
-        UnitySubsystemErrorCode err = input->RegisterLifecycleProvider(kPluginName, kInputId, &lifecycle);
-        oxrl::Log("input lifecycle provider %s: %d (1 is expected before the subsystem manifests are read)", kInputId, (int)err);
-    }
-    else
-    {
-        oxrl::LogError("no IUnityXRInputInterface");
-    }
+    oxrl::RegisterInputLifecycle(interfaces, kPluginName, kInputId);
 }
 
 extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
