@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds libUnityOpenXRLinux.so (OpenXR loader linked in statically) and copies it into Runtime/Plugins/Linux/x86_64.
+# Builds libOpenXRLinux.so (OpenXR loader linked in statically) and copies it into Runtime/Plugins/Linux/x86_64.
 #
 #   native~/build.sh [--debug] [--sdk <OpenXR-SDK-Source build dir>]
 set -euo pipefail
@@ -18,5 +18,5 @@ args=(-S "$HERE" -B "$HERE/build/$TYPE" -DCMAKE_BUILD_TYPE="$TYPE")
 cmake "${args[@]}" >/dev/null
 cmake --build "$HERE/build/$TYPE" -j"$(nproc)"
 mkdir -p "$OUT"
-cp "$HERE/build/$TYPE/libUnityOpenXRLinux.so" "$OUT/"
-echo "build.sh: $OUT/libUnityOpenXRLinux.so ($TYPE)"
+cp "$HERE/build/$TYPE/libOpenXRLinux.so" "$OUT/"
+echo "build.sh: $OUT/libOpenXRLinux.so ($TYPE)"

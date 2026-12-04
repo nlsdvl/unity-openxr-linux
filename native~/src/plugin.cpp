@@ -1,7 +1,7 @@
-// Entry points of libUnityOpenXRLinux.so, the Unity XR provider that drives OpenXR (Monado) with Vulkan on Linux players.
+// Entry points of libOpenXRLinux.so, the Unity XR provider that drives OpenXR (Monado) with Vulkan on Linux players.
 //
 // Order at start, as seen in Player.log with Unity 6000.3 (step 1):
-//   1. UnityPluginLoad, first, because the library is preloaded (Plugins/.../libUnityOpenXRLinux.so.meta: isPreloaded). It creates the
+//   1. UnityPluginLoad, first, because the library is preloaded (Plugins/.../libOpenXRLinux.so.meta: isPreloaded). It creates the
 //      OpenXR instance, adds the Vulkan initialization intercept and registers the display and input lifecycle providers.
 //      The registrations return kUnitySubsystemErrorCodeFailure, because the player reads UnitySubsystems/*/UnitySubsystemsManifest.json
 //      only later, but Unity keeps them and calls Initialize once the manifest is read.
@@ -29,7 +29,7 @@
 
 namespace
 {
-const char* kPluginName = "UnityOpenXRLinux";
+const char* kPluginName = "OpenXRLinux";
 const char* kDisplayId = "OpenXRLinux-Display";
 const char* kInputId = "OpenXRLinux-Input";
 

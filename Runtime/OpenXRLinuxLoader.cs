@@ -8,7 +8,7 @@ using UnityEditor;
 
 namespace OpenXRLinux
 {
-    // XR Plug-in Management loader for the native provider libUnityOpenXRLinux.so (ids in UnitySubsystemsManifest.json).
+    // XR Plug-in Management loader for the native provider libOpenXRLinux.so (ids in UnitySubsystemsManifest.json).
     // IXRLoaderPreInit makes the engine load the library before it creates its Vulkan device: the library's XRSDKPreInit
     // then creates the OpenXR instance and decides the GPU and the Vulkan objects.
     public class OpenXRLinuxLoader : XRLoaderHelper
@@ -16,7 +16,9 @@ namespace OpenXRLinux
         , IXRLoaderPreInit
 #endif
     {
-        public const string LibraryName = "UnityOpenXRLinux";
+        // The name must not contain "UnityOpenXR": Unity's OpenXR package (com.unity.xr.openxr), when it is in the project,
+        // leaves every plugin whose path contains "UnityOpenXR" out of builds where its own loader is not active.
+        public const string LibraryName = "OpenXRLinux";
         public const string DisplayId = "OpenXRLinux-Display";
         public const string InputId = "OpenXRLinux-Input";
 

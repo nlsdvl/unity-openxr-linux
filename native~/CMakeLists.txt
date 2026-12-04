@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(UnityOpenXRLinux LANGUAGES CXX)
+project(OpenXRLinux LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +17,8 @@ find_library(OPENXR_LOADER NAMES libopenxr_loader.a PATHS "${OPENXR_SDK_BUILD}/s
 find_package(Threads REQUIRED)
 find_package(Vulkan REQUIRED)
 
-add_library(UnityOpenXRLinux SHARED
+# libOpenXRLinux.so: the name must not contain "UnityOpenXR" (see LibraryName in Runtime/OpenXRLinuxLoader.cs)
+add_library(OpenXRLinux SHARED
     src/plugin.cpp
     src/log.cpp
     src/xr.cpp
@@ -26,15 +27,15 @@ add_library(UnityOpenXRLinux SHARED
     src/input_provider.cpp
     src/actions.cpp
 )
-target_include_directories(UnityOpenXRLinux PRIVATE
+target_include_directories(OpenXRLinux PRIVATE
     src
     third_party/unity/PluginAPI
     third_party/unity/ProviderInterface
     third_party/openxr
 )
-target_compile_definitions(UnityOpenXRLinux PRIVATE XR_USE_GRAPHICS_API_VULKAN)
-target_compile_options(UnityOpenXRLinux PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-target_link_libraries(UnityOpenXRLinux PRIVATE "${OPENXR_LOADER}" Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
-set_target_properties(UnityOpenXRLinux PROPERTIES SKIP_BUILD_RPATH ON)
+target_compile_definitions(OpenXRLinux PRIVATE XR_USE_GRAPHICS_API_VULKAN)
+target_compile_options(OpenXRLinux PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+target_link_libraries(OpenXRLinux PRIVATE "${OPENXR_LOADER}" Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(OpenXRLinux PROPERTIES SKIP_BUILD_RPATH ON)
 # no undefined symbols; and keep the loader's (and libstdc++'s) symbols out of the dynamic symbol table
-target_link_options(UnityOpenXRLinux PRIVATE -Wl,-z,defs -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc)
+target_link_options(OpenXRLinux PRIVATE -Wl,-z,defs -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc)

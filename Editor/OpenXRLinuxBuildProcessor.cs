@@ -11,12 +11,12 @@ namespace OpenXRLinux.Editor
 {
     // Before a Linux build with this loader active: the player must render with Vulkan only, because the provider creates Unity's
     // Vulkan device through OpenXR (XR_KHR_vulkan_enable2) and has no OpenGL path.
-    // After a Linux build: copies Runtime/UnitySubsystemsManifest.json to <player>_Data/UnitySubsystems/UnityOpenXRLinux/. Unity copies the
+    // After a Linux build: copies Runtime/UnitySubsystemsManifest.json to <player>_Data/UnitySubsystems/OpenXRLinux/. Unity copies the
     // manifests it finds under Assets/ and Library/PackageCache/ only, so a local package (file: outside the project) is missed;
-    // without the manifest the player cannot register the display and input subsystems of libUnityOpenXRLinux.so.
+    // without the manifest the player cannot register the display and input subsystems of libOpenXRLinux.so.
     class OpenXRLinuxBuildProcessor : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
-        const string LibraryName = "UnityOpenXRLinux";
+        const string LibraryName = "OpenXRLinux";
 
         public int callbackOrder { get { return 0; } }
 

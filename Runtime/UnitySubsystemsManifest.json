@@ -1,7 +1,7 @@
 {
-  "name": "UnityOpenXRLinux",
+  "name": "OpenXRLinux",
   "version": "0.1.0",
-  "libraryName": "UnityOpenXRLinux",
+  "libraryName": "OpenXRLinux",
   "displays": [
     { "id": "OpenXRLinux-Display" }
   ],

@@ -65,7 +65,7 @@ The Standalone loader list is shared by Windows, macOS and Linux. If the project
 OpenXR plug-in, swap the list from a build script for Linux builds, and restore it afterwards.
 
 After a Linux build, the package copies its `UnitySubsystemsManifest.json` into
-`<App>_Data/UnitySubsystems/UnityOpenXRLinux/`. Unity does this by itself only for packages inside the project, and
+`<App>_Data/UnitySubsystems/OpenXRLinux/`. Unity does this by itself only for packages inside the project, and
 the player cannot register the provider without it.
 
 ## Running
@@ -103,7 +103,7 @@ Vulkan validation: `VK_LOADER_LAYERS_ENABLE='*validation' ./MyApp.x86_64 ...` (p
 
 ## Building the native library
 
-The built library, `Runtime/Plugins/Linux/x86_64/libUnityOpenXRLinux.so`, is committed, so using the package needs no
+The built library, `Runtime/Plugins/Linux/x86_64/libOpenXRLinux.so`, is committed, so using the package needs no
 build. To rebuild it, you need CMake 3.22 or newer, a C++17 compiler, the Vulkan headers and a static build of the
 OpenXR loader from [OpenXR-SDK-Source](https://github.com/KhronosGroup/OpenXR-SDK-Source) (tested with 1.1.65):
 
@@ -122,7 +122,7 @@ Vulkan loader. Unity copies only the plugin itself into the player.
 
 ## How it works
 
-- `libUnityOpenXRLinux.so` is preloaded by Unity (`isPreloaded` in its `.meta`). Its `UnityPluginLoad` creates the
+- `libOpenXRLinux.so` is preloaded by Unity (`isPreloaded` in its `.meta`). Its `UnityPluginLoad` creates the
   OpenXR instance and adds a Vulkan initialization intercept **before** Unity creates its Vulkan device. Unity's
   `vkCreateInstance` and `vkCreateDevice` then go through `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR`,
   on the physical device the runtime chooses.
