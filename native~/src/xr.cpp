@@ -85,6 +85,7 @@ bool CreateInstance()
         if (!strcmp(p.extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME)) x.hasDebugUtils = true;
         if (!strcmp(p.extensionName, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME)) x.hasDepthLayer = true;
         if (!strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) x.hasRefreshRate = true;
+        if (!strcmp(p.extensionName, XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME)) x.hasTimespec = true;
     }
     if (!hasVk2)
     {
@@ -94,6 +95,7 @@ bool CreateInstance()
     std::vector<const char*> exts{XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     if (x.hasDepthLayer) exts.push_back(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
     if (x.hasRefreshRate) exts.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+    if (x.hasTimespec) exts.push_back(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
 
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
     // the application name: the executable name without its extension (MyApp.x86_64 -> MyApp)
@@ -122,6 +124,7 @@ bool CreateInstance()
         sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight,
         sp.trackingProperties.orientationTracking, sp.trackingProperties.positionTracking);
 
+    if (x.hasTimespec && !GetProc("xrConvertTimespecTimeToTimeKHR", x.timespecToTime)) x.hasTimespec = false;
     if (!GetProc("xrGetVulkanGraphicsRequirements2KHR", x.getGraphicsRequirements2) ||
         !GetProc("xrCreateVulkanInstanceKHR", x.createVulkanInstance) ||
         !GetProc("xrCreateVulkanDeviceKHR", x.createVulkanDevice) ||
@@ -369,6 +372,66 @@ void PollEvents()
 
 // --- frame helpers (called with the mutex held) -----------------------------------------------------------------------------
 
+// --- frame timing (5 s windows) ----------------------------------------------------------------------------------------------
+
+// now in the runtime's clock, 0 when the runtime cannot convert
+static XrTime NowXr()
+{
+    XrState& x = Xr();
+    if (!x.hasTimespec) return 0;
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    XrTime t = 0;
+    return XR_SUCCEEDED(x.timespecToTime(x.instance, &ts, &t)) ? t : 0;
+}
+
+struct FrameStats
+{
+    XrTime windowStart = 0;
+    uint32_t begun = 0, rendered = 0, timed = 0;
+    double frameSum = 0, frameMax = 0;            // ms from xrWaitFrame's return to xrEndFrame (app CPU time per frame)
+    double marginSum = 0, marginMin = 1e9;        // ms from xrEndFrame to the predicted display time
+    XrTime waitReturn = 0;
+};
+static FrameStats s_stats;
+
+static void StatsFrameBegun(XrTime predicted, bool rendering)
+{
+    FrameStats& s = s_stats;
+    s.waitReturn = NowXr();
+    s.begun++;
+    if (rendering) s.rendered++;
+    if (!s.windowStart) s.windowStart = predicted;
+    if (predicted - s.windowStart < 5000000000LL) return;
+    const XrFrameState& fs = Xr().frameState;
+    double secs = (predicted - s.windowStart) / 1e9;
+    if (s.timed)
+        Log("frames: %.1f/s begun, %.1f/s rendered (runtime period %.2f ms = %.1f Hz); frame %.1f ms avg, %.1f max; submitted "
+            "%.1f ms before display avg, %.1f min",
+            s.begun / secs, s.rendered / secs, fs.predictedDisplayPeriod / 1e6, 1e9 / (double)fs.predictedDisplayPeriod,
+            s.frameSum / s.timed, s.frameMax, s.marginSum / s.timed, s.marginMin);
+    else
+        Log("frames: %.1f/s begun, %.1f/s rendered (runtime period %.2f ms = %.1f Hz)", s.begun / secs, s.rendered / secs,
+            fs.predictedDisplayPeriod / 1e6, 1e9 / (double)fs.predictedDisplayPeriod);
+    XrTime keep = s.waitReturn;
+    s = FrameStats{};
+    s.windowStart = predicted;
+    s.waitReturn = keep;
+}
+
+static void StatsFrameEnded(XrTime predicted)
+{
+    FrameStats& s = s_stats;
+    XrTime now = NowXr();
+    if (!now || !s.waitReturn) return;
+    double frame = (now - s.waitReturn) / 1e6, margin = (predicted - now) / 1e6;
+    s.timed++;
+    s.frameSum += frame;
+    if (frame > s.frameMax) s.frameMax = frame;
+    s.marginSum += margin;
+    if (margin < s.marginMin) s.marginMin = margin;
+}
+
 static bool LocateViews()
 {
     XrState& x = Xr();
@@ -485,21 +548,7 @@ bool BeginFrame()
     x.frameRendering = x.frameState.shouldRender && LocateViews() && AcquireImages();
     SyncActions(x.frameState.predictedDisplayTime);
 
-    // every 5 s: frames begun and rendered, against the runtime's display period
-    static XrTime s_statsStart = 0;
-    static uint32_t s_begun = 0, s_rendered = 0;
-    s_begun++;
-    if (x.frameRendering) s_rendered++;
-    XrTime now = x.frameState.predictedDisplayTime;
-    if (!s_statsStart) s_statsStart = now;
-    if (now - s_statsStart >= 5000000000LL)
-    {
-        double secs = (now - s_statsStart) / 1e9;
-        Log("frames: %.1f/s begun, %.1f/s rendered (runtime period %.2f ms = %.1f Hz)", s_begun / secs, s_rendered / secs,
-            x.frameState.predictedDisplayPeriod / 1e6, 1e9 / (double)x.frameState.predictedDisplayPeriod);
-        s_statsStart = now;
-        s_begun = s_rendered = 0;
-    }
+    StatsFrameBegun(x.frameState.predictedDisplayTime, x.frameRendering);
     static bool s_loggedRender = false;
     if (x.frameRendering && !s_loggedRender)
     {
@@ -543,6 +592,7 @@ void EndFrame()
         ei.layerCount = 1;
         ei.layers = layers;
     }
+    if (x.frameRendering) StatsFrameEnded(x.frameState.predictedDisplayTime);
     XrResult r = xrEndFrame(x.session, &ei);
     if (XR_FAILED(r))
     {

@@ -6,7 +6,11 @@
 #include <mutex>
 #include <vector>
 
+#include <time.h>
 #include <vulkan/vulkan.h>
+#ifndef XR_USE_TIMESPEC
+#define XR_USE_TIMESPEC
+#endif
 #ifndef XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_GRAPHICS_API_VULKAN
 #endif
@@ -54,6 +58,8 @@ struct XrState
     bool hasDebugUtils = false;
     bool hasDepthLayer = false;
     bool hasRefreshRate = false;
+    bool hasTimespec = false; // XR_KHR_convert_timespec_time: frame timing in the runtime's clock
+    PFN_xrConvertTimespecTimeToTimeKHR timespecToTime = nullptr;
 
     PFN_xrGetVulkanGraphicsRequirements2KHR getGraphicsRequirements2 = nullptr;
     PFN_xrCreateVulkanInstanceKHR createVulkanInstance = nullptr;
