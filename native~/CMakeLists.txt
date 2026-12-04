@@ -12,7 +12,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 #   cmake -S OpenXR-SDK-Source -B OpenXR-SDK-Source/build/linux_static -DCMAKE_BUILD_TYPE=Release -DDYNAMIC_LOADER=OFF \
 #         -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 #   cmake --build OpenXR-SDK-Source/build/linux_static --target openxr_loader
-set(OPENXR_SDK_BUILD "/mnt/shared/code/OpenXR-SDK-Source/build/linux_static" CACHE PATH "OpenXR-SDK-Source static build directory")
+set(OPENXR_SDK_BUILD "${CMAKE_CURRENT_SOURCE_DIR}/../../OpenXR-SDK-Source/build/linux_static" CACHE PATH "OpenXR-SDK-Source static build directory")
 find_library(OPENXR_LOADER NAMES libopenxr_loader.a PATHS "${OPENXR_SDK_BUILD}/src/loader" NO_DEFAULT_PATH REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Vulkan REQUIRED)

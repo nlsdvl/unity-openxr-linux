@@ -20,6 +20,11 @@ struct Actions
     XrSpace aimSpace[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
     bool hasProfile[2] = {false, false};
     HandState state[2];
+    // short tracking dropouts (the client leaves a controller out of some tracking messages): keep the last valid pose
+    XrTime lastGrip[2] = {0, 0}, lastAim[2] = {0, 0}; // display time of the last valid pose
+    XrPosef heldGrip[2], heldAim[2];
+    XrTime lostSince[2] = {0, 0};                       // grip invalid since (0: valid)
+    uint32_t dropouts[2] = {0, 0}, longDropouts[2] = {0, 0};
     bool attached = false;
 };
 
@@ -138,6 +143,46 @@ bool Locate(XrSpace space, XrTime time, XrPosef& out)
     out = loc.pose;
     return true;
 }
+// A pose that is not valid this frame keeps the last valid one for kHoldNs: brief dropouts do not flicker the controller.
+constexpr XrTime kHoldNs = 100000000; // 100 ms
+
+void HoldPose(int h, XrTime time, bool valid, XrPosef& pose, XrTime& last, XrPosef& held, bool& outValid)
+{
+    (void)h;
+    if (valid)
+    {
+        last = time;
+        held = pose;
+        outValid = true;
+        return;
+    }
+    outValid = last != 0 && time - last <= kHoldNs;
+    if (outValid) pose = held;
+}
+
+// dropout statistics of the grip pose: one log line per dropout longer than the hold time, a summary every 100 dropouts
+void TrackDropout(int h, XrTime time, bool valid)
+{
+    Actions& a = A();
+    if (!valid)
+    {
+        if (!a.lostSince[h]) a.lostSince[h] = time;
+        return;
+    }
+    if (!a.lostSince[h]) return;
+    double ms = (time - a.lostSince[h]) / 1e6;
+    a.lostSince[h] = 0;
+    a.dropouts[h]++;
+    if (ms > kHoldNs / 1e6)
+    {
+        a.longDropouts[h]++;
+        Log("input %s grip pose dropout of %.0f ms (longer than the %.0f ms hold)", h == 0 ? "left" : "right", ms, kHoldNs / 1e6);
+    }
+    if (a.dropouts[h] % 100 == 0)
+        Log("input %s grip pose: %u dropouts, %u longer than %.0f ms", h == 0 ? "left" : "right", a.dropouts[h], a.longDropouts[h],
+            kHoldNs / 1e6);
+}
+
 // one log line per button press/release and thumbstick push, to check the bindings from the player log
 void LogChanges(int h, const HandState& o, const HandState& n)
 {
@@ -155,7 +200,7 @@ void LogChanges(int h, const HandState& o, const HandState& n)
     if (pushed(o.stick) != pushed(n.stick))
         Log("input %s thumbstick %s (%.2f, %.2f)", side, pushed(n.stick) ? "pushed" : "centered", n.stick.x, n.stick.y);
     if (o.active != n.active) Log("input %s hand %s (sync %s)", side, n.active ? "active" : "inactive", n.active ? "focused" : "not focused or no profile");
-    if (o.gripValid != n.gripValid) Log("input %s grip pose %s", side, n.gripValid ? "tracked" : "lost");
+    if (o.gripValid != n.gripValid) Log("input %s grip pose %s", side, n.gripValid ? "tracked" : "lost (held pose expired)");
 }
 } // namespace
 
@@ -246,6 +291,7 @@ void DestroyActionSpaces()
         a.gripSpace[h] = a.aimSpace[h] = XR_NULL_HANDLE;
         a.hasProfile[h] = false;
         a.state[h] = HandState{};
+        a.lastGrip[h] = a.lastAim[h] = a.lostSince[h] = 0;
     }
     a.attached = false; // action sets stay attached to the destroyed session only; a new session attaches again
 }
@@ -274,8 +320,11 @@ void SyncActions(XrTime time)
         s.poseActive = s.active && PoseActive(a.grip, hand);
         if (s.active)
         {
-            s.gripValid = s.poseActive && Locate(a.gripSpace[h], time, s.grip);
-            s.aimValid = s.poseActive && Locate(a.aimSpace[h], time, s.aim);
+            bool grip = s.poseActive && Locate(a.gripSpace[h], time, s.grip);
+            bool aim = s.poseActive && Locate(a.aimSpace[h], time, s.aim);
+            HoldPose(h, time, grip, s.grip, a.lastGrip[h], a.heldGrip[h], s.gripValid);
+            HoldPose(h, time, aim, s.aim, a.lastAim[h], a.heldAim[h], s.aimValid);
+            TrackDropout(h, time, grip);
             s.stick = GetVec2(a.stick, hand);
             s.trigger = GetFloat(a.trigger, hand);
             s.squeeze = GetFloat(a.squeeze, hand);
